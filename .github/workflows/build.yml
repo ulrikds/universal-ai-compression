@@ -45,7 +45,7 @@ jobs:
       - run: pip install -r requirements.txt pyinstaller
       - name: Build binary
         run: |
-          pyinstaller --noconfirm --onefile --name zia --add-data "zia/assets:zia/assets" \
+          pyinstaller --noconfirm --paths . --onefile --name zia --add-data "zia/assets:zia/assets" \
             --hidden-import zia.gui packaging/entry.py
           ./dist/zia --version
       - name: Package (.deb and .tar.gz)
@@ -77,9 +77,9 @@ jobs:
       - name: Build executables
         shell: bash
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name ZIA --icon assets/icon.ico \
+          pyinstaller --noconfirm --paths . --onefile --windowed --name ZIA --icon assets/icon.ico \
             --add-data "zia/assets:zia/assets" --hidden-import zia.gui packaging/entry.py
-          pyinstaller --noconfirm --onefile --console --name zia-cli --icon assets/icon.ico \
+          pyinstaller --noconfirm --paths . --onefile --console --name zia-cli --icon assets/icon.ico \
             --add-data "zia/assets:zia/assets" --hidden-import zia.gui packaging/entry.py
           ./dist/zia-cli.exe --version
       - name: Installer
