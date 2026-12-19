@@ -16,6 +16,16 @@ from zia.planner import PRESETS, Config  # noqa: E402
 quiet = lambda *a, **k: None  # noqa: E731
 
 
+def _assert_released(*paths):
+    """Files must not stay memory-mapped after an operation (Windows locks them)."""
+    maps = Path("/proc/self/maps")
+    if maps.exists():
+        text = maps.read_text()
+        for p in paths:
+            if p is not None:
+                assert str(Path(p).resolve()) not in text, f"{p} is still mapped"
+
+
 def _roundtrip(src: Path, tmp: Path, preset: str, base=None):
     tag = preset + ("-delta" if base else "")
     z = tmp / (src.name + f".{tag}.zia")
@@ -24,6 +34,7 @@ def _roundtrip(src: Path, tmp: Path, preset: str, base=None):
     compress([src], z, Config.from_preset(preset), base, preset, log=quiet)
     restored = decompress([z], out, base, force=True, log=quiet)[0]
     rep = verify(src, z, base, log=quiet)
+    _assert_released(src, z, restored, base)
     return z, restored, rep
 
 

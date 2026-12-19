@@ -26,7 +26,7 @@ import numpy as np
 
 from . import __version__
 from . import codecs as C
-from .formats import FLOAT_ES, find_models, from_f32, open_model, to_f32
+from .formats import FLOAT_ES, close_all, close_mmap, find_models, from_f32, open_model, to_f32
 from .planner import Config, allocate, analyze, build_items, format_plan
 
 MAGIC = b"ZIA\x00\x01\x00\x00\x00"
@@ -82,12 +82,17 @@ class Reader:
         self.f = open(path, "rb")
         self.size = os.fstat(self.f.fileno()).st_size
         if self.size < 24:
+            self.f.close()
             raise ZiaError(f"{path}: not a .zia file")
         self.mm = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
         if self.mm[:8] != MAGIC or self.mm[-8:] != MAGIC:
+            close_mmap(self.mm, self.f)
             raise ZiaError(f"{path}: not a .zia file (or truncated)")
         (n,) = struct.unpack_from("<Q", self.mm, self.size - 16)
         self.footer = json.loads(zlib.decompress(self.mm[self.size - 16 - n : self.size - 16]))
+
+    def close(self):
+        close_mmap(self.mm, self.f)
 
     def get(self, seg) -> np.ndarray:
         o, n, _, codec = seg
@@ -269,13 +274,32 @@ def _noop(*a, **k):
     pass
 
 
-def plan(inputs, cfg: Config, base=None, log=print, progress=_noop, cancel=None):
-    """Open the models, analyze and allocate. Returns (models, items)."""
+def plan(inputs, cfg: Config, base=None, log=print, progress=_noop, cancel=None, _keep_open=False):
+    """Open the models, analyze and allocate. Returns (models, items); with
+    _keep_open the files stay mapped and a list of opened files is returned too."""
     paths = find_models(inputs)
     if not paths:
         raise ZiaError("no .safetensors / .gguf model found")
-    models = [open_model(p) for p in paths]
+    opened = []
+    try:
+        models, items = _plan(paths, opened, cfg, base, log, progress, cancel)
+    except BaseException:
+        close_all(opened)
+        raise
+    if _keep_open:
+        return models, items, opened
+    close_all(opened)
+    return models, items
+
+
+def _plan(paths, opened, cfg, base, log, progress, cancel):
+    models = []
+    for p in paths:
+        models.append(open_model(p))
+        opened.append(models[-1])
     bidx = base_index(base) if base else None
+    if bidx:
+        opened += [m for m, _ in bidx.values()]
     items = build_items(models, cfg, bidx)
     qs = [it for it in items if it.mode == "q"]
     mode = "lossless" if cfg.lossless else f"target {cfg.bits or cfg.bpw} bits/weight"
@@ -299,7 +323,14 @@ def compress(inputs, output=None, cfg: Config | None = None, base=None, preset="
     cfg = cfg or Config()
     if cfg.group % 8 or CHUNK % cfg.group:
         raise ZiaError("group size must be a multiple of 8 that divides 8M (e.g. 32, 64, 128, 256)")
-    models, items = plan(inputs, cfg, base, log, progress, cancel)
+    models, items, opened = plan(inputs, cfg, base, log, progress, cancel, _keep_open=True)
+    try:
+        return _compress(inputs, output, cfg, base, preset, log, progress, cancel, models, items)
+    finally:
+        close_all(opened)
+
+
+def _compress(inputs, output, cfg, base, preset, log, progress, cancel, models, items):
     workers = _workers(cfg.workers)
     multi = len(models) > 1 or any(Path(p).is_dir() for p in inputs)
     if multi:
@@ -407,6 +438,13 @@ def _decode_jobs(a: Reader, bidx):
 def decompress_file(path, output=None, base=None, force=False, log=print, progress=_noop,
                     cancel=None, workers=0, bidx=None) -> Path:
     a = Reader(path)
+    try:
+        return _decompress_file(a, output, base, force, log, progress, cancel, workers, bidx)
+    finally:
+        a.close()
+
+
+def _decompress_file(a, output, base, force, log, progress, cancel, workers, bidx):
     ft = a.footer
     dst = Path(output) if output else a.path.with_name(ft["source"])
     if dst.is_dir():
@@ -417,6 +455,14 @@ def decompress_file(path, output=None, base=None, force=False, log=print, progre
         if not base:
             raise ZiaError(f"{a.path.name} needs its base model ({ft['base'].get('path_hint')}): use --base")
         bidx = base_index(base)
+        try:
+            return _write_restored(a, ft, dst, bidx, log, progress, cancel, workers)
+        finally:
+            close_all({id(m): m for m, _ in bidx.values()}.values())
+    return _write_restored(a, ft, dst, bidx, log, progress, cancel, workers)
+
+
+def _write_restored(a, ft, dst, bidx, log, progress, cancel, workers):
     t0 = time.time()
     tmp = dst.with_name(dst.name + ".part")
     done = [0]
@@ -460,7 +506,11 @@ def decompress(inputs, output=None, base=None, force=False, log=print, progress=
         out = out or files[0].parent.with_name(files[0].parent.name.removesuffix("-zia") + "-restored")
         out.mkdir(parents=True, exist_ok=True)
     bidx = base_index(base) if base else None
-    res = [decompress_file(f, out, base, force, log, progress, cancel, bidx=bidx) for f in files]
+    try:
+        res = [decompress_file(f, out, base, force, log, progress, cancel, bidx=bidx) for f in files]
+    finally:
+        if bidx:
+            close_all({id(m): m for m, _ in bidx.values()}.values())
     for p in extra:
         shutil.copy2(p, out / p.name)
     return res
@@ -469,6 +519,7 @@ def decompress(inputs, output=None, base=None, force=False, log=print, progress=
 def inspect(path) -> dict:
     a = Reader(path)
     ft = a.footer
+    a.close()
     rows = {}
     for e in ft["regions"]:
         enc = {"q": f"q{e.get('bits')}", "vq": "vq", "split": "lossless", "raw": "zstd"}[e["mode"]]
@@ -500,9 +551,20 @@ def format_inspect(info: dict) -> str:
 def verify(original, path, base=None, log=print, progress=_noop, cancel=None) -> dict:
     """Decode the .zia and compare against the original model, tensor by tensor."""
     m = open_model(original)
-    a = Reader(path)
+    opened = [m]
+    try:
+        a = Reader(path)
+        opened.append(a)
+        bidx = base_index(base) if base else None
+        if bidx:
+            opened += [bm for bm, _ in bidx.values()]
+        return _verify(m, a, bidx, log, progress, cancel)
+    finally:
+        close_all(opened)
+
+
+def _verify(m, a, bidx, log, progress, cancel):
     by_name = {r.name: r for r in m.regions}
-    bidx = base_index(base) if base else None
     stats = {}
 
     def check(ent, ch):

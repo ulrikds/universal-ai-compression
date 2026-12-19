@@ -7,6 +7,7 @@ the prefix and then every region in order.
 """
 from __future__ import annotations
 
+import gc
 import json
 import mmap
 import os
@@ -49,9 +50,37 @@ class ModelFile:
     mm: mmap.mmap
     prefix_len: int
     regions: list = field(default_factory=list)
+    fh: object = None
+
+    def close(self):
+        close_mmap(self.mm, self.fh)
 
     def raw(self, offset: int, n: int) -> np.ndarray:
         return np.frombuffer(self.mm, dtype=np.uint8, count=n, offset=offset)
+
+
+def close_mmap(mm, fh):
+    """Release a memory map and its file. On Windows an open map locks the file,
+    so this must run before the file can be moved or deleted."""
+    try:
+        mm.close()
+    except BufferError:  # numpy views still alive: collect them and retry
+        gc.collect()
+        try:
+            mm.close()
+        except BufferError:
+            pass
+    if fh is not None:
+        fh.close()
+
+
+def close_all(objs):
+    gc.collect()
+    seen = set()
+    for o in objs:
+        if id(o) not in seen:
+            seen.add(id(o))
+            o.close()
 
 
 def _finish_regions(items, size):
@@ -152,9 +181,13 @@ def open_model(path) -> ModelFile:
     if size < 16:
         raise ValueError(f"{path}: file too small")
     mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    if mm[:4] == b"GGUF":
-        return _open_gguf(path, mm, size)
-    return _open_safetensors(path, mm, size)
+    try:
+        m = _open_gguf(path, mm, size) if mm[:4] == b"GGUF" else _open_safetensors(path, mm, size)
+    except BaseException:
+        close_mmap(mm, f)
+        raise
+    m.fh = f
+    return m
 
 
 def find_models(paths) -> list:
