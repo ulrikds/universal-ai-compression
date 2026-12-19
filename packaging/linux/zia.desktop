@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ZIA
+GenericName=AI Model Compressor
+Comment=Universal AI Compression: compress AI model weights into .zia files
+Exec=zia %f
+Icon=zia
+Terminal=false
+Categories=Utility;Archiving;Compression;
+MimeType=application/x-zia;
+StartupWMClass=Zia

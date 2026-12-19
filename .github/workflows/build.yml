@@ -1,0 +1,110 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.10" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
+
+  linux:
+    needs: test
+    runs-on: ubuntu-22.04 # older glibc = runs on more distros
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Version
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF" == refs/tags/v* ]] || v="$(python -c 'import zia; print(zia.__version__)')"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y libtk8.6 libtcl8.6
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build binary
+        run: |
+          pyinstaller --noconfirm --onefile --name zia --add-data "zia/assets:zia/assets" \
+            --hidden-import zia.gui packaging/entry.py
+          ./dist/zia --version
+      - name: Package (.deb and .tar.gz)
+        run: |
+          bash packaging/linux/build_deb.sh "$VERSION" dist/zia out
+          d="zia-$VERSION-linux-x86_64"; mkdir -p "$d"
+          cp dist/zia packaging/linux/install.sh packaging/linux/zia.desktop packaging/linux/zia-mime.xml "$d/"
+          cp assets/icon-512.png "$d/zia.png"; cp README.md LICENSE "$d/"
+          tar czf "out/$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Version
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF" == refs/tags/v* ]] || v="$(python -c 'import zia; print(zia.__version__)')"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Build executables
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name ZIA --icon assets/icon.ico \
+            --add-data "zia/assets:zia/assets" --hidden-import zia.gui packaging/entry.py
+          pyinstaller --noconfirm --onefile --console --name zia-cli --icon assets/icon.ico \
+            --add-data "zia/assets:zia/assets" --hidden-import zia.gui packaging/entry.py
+          ./dist/zia-cli.exe --version
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" packaging\windows\zia.iss
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item "dist\ZIA-Setup-$env:VERSION.exe" out\
+          Compress-Archive -Path dist\ZIA.exe, dist\zia-cli.exe, README.md, LICENSE -DestinationPath "out\ZIA-$env:VERSION-windows-x64-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

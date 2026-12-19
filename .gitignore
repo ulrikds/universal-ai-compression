@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+*.spec
+.venv/
+*.zia
+*.part
+*.safetensors
+*.gguf

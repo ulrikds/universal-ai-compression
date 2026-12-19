@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universal-ai-compression"
+dynamic = ["version"]
+description = "ZIA - Universal AI Compression: lossless and lossy compression for AI model weights (.safetensors, .gguf)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "zstandard>=0.22; python_version < '3.14'",
+]
+keywords = ["llm", "compression", "quantization", "safetensors", "gguf", "model-weights"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: System :: Archiving :: Compression",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.scripts]
+zia = "zia.cli:main"
+
+[project.gui-scripts]
+zia-gui = "zia.gui:main"
+
+[tool.setuptools]
+packages = ["zia"]
+
+[tool.setuptools.package-data]
+zia = ["assets/*.png"]
+
+[tool.setuptools.dynamic]
+version = { attr = "zia.__version__" }
